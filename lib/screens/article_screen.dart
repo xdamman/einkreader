@@ -11,6 +11,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../db/app_database.dart';
 import '../models.dart';
 import '../services/archive_store.dart';
+import '../services/page_keys.dart';
 import '../services/share_actions.dart';
 import '../services/reading_settings.dart';
 import '../services/sync_service.dart';
@@ -75,6 +76,13 @@ class _ArticleScreenState extends State<ArticleScreen> {
   double get _fontSize => _reading.fontSize;
   bool _reprocessing = false;
 
+  /// Hardware page buttons (volume keys on e-readers) arrive through PageKeys.
+  late final void Function(bool next) _pageKeyHandler = _onPageKey;
+
+  /// Whether this article's route is the one on top. Page keys only apply
+  /// while it is visible; a covering screen gets the volume keys back.
+  bool _visible = true;
+
   /// Ordered feed ids and where we are in them. [_startIndex] is the article
   /// the user opened; swiping left from it returns to the feed.
   late final List<int> _ids;
@@ -92,12 +100,28 @@ class _ArticleScreenState extends State<ArticleScreen> {
     _index = _startIndex;
     ReadingSettings.instance.prefs.addListener(_onReadingPrefs);
     ReadingSettings.instance.load();
+    PageKeys.instance.attach(_pageKeyHandler);
     _load();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Rebuilds when another route covers this one, or when it comes back.
+    _visible = ModalRoute.isCurrentOf(context) ?? true;
+    _syncPageKeys();
+  }
+
+  /// Interception follows paged mode, the setting, and route visibility.
+  void _syncPageKeys() {
+    PageKeys.instance.setActive(
+        _visible && _reading.paginated && _reading.volumePageKeys);
   }
 
   void _onReadingPrefs() {
     if (!mounted) return;
     setState(() => _reading = ReadingSettings.instance.prefs.value);
+    _syncPageKeys();
     // Text reflowed (size, font, margins): re-snap to a page boundary and
     // recount pages once laid out.
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -357,6 +381,11 @@ class _ArticleScreenState extends State<ArticleScreen> {
     return true;
   }
 
+  /// Hardware page buttons some e-readers report as volume keys.
+  void _onPageKey(bool next) {
+    if (_visible && _reading.paginated) _turnPage(next ? 1 : -1);
+  }
+
   /// Saves the current position when leaving the article (swipe or pop).
   void _saveProgress() {
     final article = _article;
@@ -383,6 +412,7 @@ class _ArticleScreenState extends State<ArticleScreen> {
       SyncService.instance.openArticleId = null;
     }
     ReadingSettings.instance.prefs.removeListener(_onReadingPrefs);
+    PageKeys.instance.detach(_pageKeyHandler);
     _scroll.dispose();
     _page.dispose();
     _cover.dispose();
@@ -922,6 +952,12 @@ class _ArticleScreenState extends State<ArticleScreen> {
                     _turnPage(-1),
                 const SingleActivator(LogicalKeyboardKey.arrowLeft): () =>
                     _turnPage(-1),
+                if (_reading.volumePageKeys) ...{
+                  const SingleActivator(LogicalKeyboardKey.audioVolumeDown,
+                      includeRepeats: false): () => _turnPage(1),
+                  const SingleActivator(LogicalKeyboardKey.audioVolumeUp,
+                      includeRepeats: false): () => _turnPage(-1),
+                },
               }
             : const {},
         child: Focus(

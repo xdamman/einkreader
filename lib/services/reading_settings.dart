@@ -35,11 +35,16 @@ class ReadingPrefs {
   /// Turn pages instead of scrolling.
   final bool paginated;
 
+  /// Let the hardware page buttons that e-readers report as volume up/down
+  /// turn pages. Only used together with [paginated].
+  final bool volumePageKeys;
+
   const ReadingPrefs({
     this.fontSize = 18,
     this.font = ReadingFont.serif,
     this.margin,
     this.paginated = false,
+    this.volumePageKeys = false,
   });
 
   /// The automatic margin for a screen [width] wide: text capped to a
@@ -60,12 +65,14 @@ class ReadingPrefs {
     ReadingFont? font,
     double? Function()? margin,
     bool? paginated,
+    bool? volumePageKeys,
   }) =>
       ReadingPrefs(
         fontSize: fontSize ?? this.fontSize,
         font: font ?? this.font,
         margin: margin == null ? this.margin : margin(),
         paginated: paginated ?? this.paginated,
+        volumePageKeys: volumePageKeys ?? this.volumePageKeys,
       );
 
   @override
@@ -74,10 +81,12 @@ class ReadingPrefs {
       other.fontSize == fontSize &&
       other.font == font &&
       other.margin == margin &&
-      other.paginated == paginated;
+      other.paginated == paginated &&
+      other.volumePageKeys == volumePageKeys;
 
   @override
-  int get hashCode => Object.hash(fontSize, font, margin, paginated);
+  int get hashCode =>
+      Object.hash(fontSize, font, margin, paginated, volumePageKeys);
 }
 
 /// The reading preferences, persisted, and observable so an open article
@@ -92,6 +101,7 @@ class ReadingSettings {
   static const _kFont = 'reading_font';
   static const _kMargin = 'reading_margin';
   static const _kPaginated = 'reading_paginated';
+  static const _kVolumePageKeys = 'reading_volume_page_keys';
 
   bool _loaded = false;
 
@@ -108,6 +118,7 @@ class ReadingSettings {
           ReadingFont.serif,
       margin: p.getDouble(_kMargin),
       paginated: p.getBool(_kPaginated) ?? false,
+      volumePageKeys: p.getBool(_kVolumePageKeys) ?? false,
     );
     _loaded = true;
     return prefs.value;
@@ -124,6 +135,7 @@ class ReadingSettings {
       await p.setDouble(_kMargin, next.margin!);
     }
     await p.setBool(_kPaginated, next.paginated);
+    await p.setBool(_kVolumePageKeys, next.volumePageKeys);
   }
 
   @visibleForTesting

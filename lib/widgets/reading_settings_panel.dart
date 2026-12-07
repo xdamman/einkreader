@@ -102,6 +102,16 @@ class _ReadingSettingsPanelState extends State<ReadingSettingsPanel> {
               value: prefs.paginated,
               onChanged: (v) => _update(prefs.copyWith(paginated: v)),
             ),
+            if (prefs.paginated)
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Volume buttons turn pages'),
+                subtitle: const Text(
+                    'For e-readers whose page buttons send volume up/down. '
+                    'Volume down is next page; volume up is previous page.'),
+                value: prefs.volumePageKeys,
+                onChanged: (v) => _update(prefs.copyWith(volumePageKeys: v)),
+              ),
           ],
         );
       },

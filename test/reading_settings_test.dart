@@ -7,11 +7,13 @@ import 'package:einkreader/models.dart';
 import 'package:einkreader/screens/article_screen.dart';
 import 'package:einkreader/screens/settings_screen.dart';
 import 'package:einkreader/services/archive_store.dart';
+import 'package:einkreader/services/page_keys.dart';
 import 'package:einkreader/services/reading_settings.dart';
 import 'package:einkreader/theme.dart';
 import 'package:einkreader/widgets/markdown_view.dart';
 import 'package:einkreader/widgets/page_breaks.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -67,6 +69,7 @@ void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
     settings.debugReset();
+    PageKeys.instance.debugReset();
   });
 
   Future<void> settle(WidgetTester tester) async {
@@ -75,16 +78,35 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  List<MethodCall> mockKeyChannel(WidgetTester tester) {
+    final calls = <MethodCall>[];
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(
+        const MethodChannel('einkreader/keys'), (call) async {
+      calls.add(call);
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(
+        const MethodChannel('einkreader/keys'), null));
+    return calls;
+  }
+
   test('preferences persist and reload', () async {
+    expect(const ReadingPrefs().volumePageKeys, isFalse);
     await settings.update(const ReadingPrefs(
         fontSize: 22,
         font: ReadingFont.literata,
         margin: 64,
-        paginated: true));
+        paginated: true,
+        volumePageKeys: true));
     settings.debugReset();
     final loaded = await settings.load();
     expect(loaded, const ReadingPrefs(
-        fontSize: 22, font: ReadingFont.literata, margin: 64, paginated: true));
+        fontSize: 22,
+        font: ReadingFont.literata,
+        margin: 64,
+        paginated: true,
+        volumePageKeys: true));
     await settings.update(loaded.copyWith(margin: () => null));
     settings.debugReset();
     expect((await settings.load()).margin, isNull);
@@ -147,6 +169,30 @@ void main() {
     expect(saved!.getBool('reading_paginated'), isTrue);
   });
 
+  testWidgets('the volume page key switch follows paged reading',
+      (tester) async {
+    tester.view.physicalSize = const Size(1000, 1600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(MaterialApp(
+        theme: buildEinkTheme(), home: const SettingsScreen()));
+    await settle(tester);
+    await tester.tap(find.text('Reading'));
+    await settle(tester);
+
+    expect(find.text('Volume buttons turn pages'), findsNothing,
+        reason: 'only relevant in paged mode');
+    await tester.tap(find.text('Turn pages instead of scrolling'));
+    await settle(tester);
+    expect(find.text('Volume buttons turn pages'), findsOneWidget);
+
+    await tester.tap(find.text('Volume buttons turn pages'));
+    await settle(tester);
+    expect(settings.prefs.value.volumePageKeys, isTrue);
+    final saved = await tester.runAsync(SharedPreferences.getInstance);
+    expect(saved!.getBool('reading_volume_page_keys'), isTrue);
+  });
+
   Future<void> openArticle(WidgetTester tester, int id) async {
     tester.view.physicalSize = const Size(800, 1000);
     tester.view.devicePixelRatio = 1;
@@ -155,6 +201,152 @@ void main() {
         theme: buildEinkTheme(), home: ArticleScreen(articleId: id)));
     await settle(tester);
   }
+
+  testWidgets('paged: volume keys turn pages when enabled', (tester) async {
+    await settings.update(
+        const ReadingPrefs(paginated: true, volumePageKeys: true));
+    await openArticle(tester, longId);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.audioVolumeDown);
+    await settle(tester);
+    expect(find.textContaining(RegExp(r'^Page 2 / ')), findsOneWidget);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.audioVolumeUp);
+    await settle(tester);
+    expect(find.textContaining(RegExp(r'^Page 1 / ')), findsOneWidget);
+  });
+
+  testWidgets('paged: volume keys do nothing when the setting is off',
+      (tester) async {
+    await settings.update(const ReadingPrefs(paginated: true));
+    await openArticle(tester, longId);
+    await tester.sendKeyEvent(LogicalKeyboardKey.audioVolumeDown);
+    await settle(tester);
+    expect(find.textContaining(RegExp(r'^Page 1 / ')), findsOneWidget);
+  });
+
+  testWidgets('paged: a native page event turns the page', (tester) async {
+    await settings.update(
+        const ReadingPrefs(paginated: true, volumePageKeys: true));
+    await openArticle(tester, longId);
+
+    await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+      'einkreader/keys',
+      const StandardMethodCodec()
+          .encodeMethodCall(const MethodCall('page', 'next')),
+      (_) {},
+    );
+    await settle(tester);
+    expect(find.textContaining(RegExp(r'^Page 2 / ')), findsOneWidget);
+  });
+
+  testWidgets('paged: volume keys stop at the first and last page',
+      (tester) async {
+    await settings.update(
+        const ReadingPrefs(paginated: true, volumePageKeys: true));
+    await openArticle(tester, longId);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.audioVolumeUp);
+    await settle(tester);
+    expect(find.textContaining(RegExp(r'^Page 1 / ')), findsOneWidget);
+
+    final bar = find.textContaining(RegExp(r'^Page \d+ / \d+$'));
+    final count = int.parse(RegExp(r'/ (\d+)')
+        .firstMatch(tester.widget<Text>(bar).data!)!
+        .group(1)!);
+    for (var i = 1; i < count; i++) {
+      await tester.tap(find.byTooltip('Next page'));
+      await settle(tester);
+    }
+    await tester.sendKeyEvent(LogicalKeyboardKey.audioVolumeDown);
+    await settle(tester);
+    expect(find.text('Page $count / $count'), findsOneWidget);
+  });
+
+  testWidgets('paged: turning the setting off stops volume page keys',
+      (tester) async {
+    await settings.update(
+        const ReadingPrefs(paginated: true, volumePageKeys: true));
+    await openArticle(tester, longId);
+    await tester.sendKeyEvent(LogicalKeyboardKey.audioVolumeDown);
+    await settle(tester);
+    expect(find.textContaining(RegExp(r'^Page 2 / ')), findsOneWidget);
+
+    await settings.update(
+        settings.prefs.value.copyWith(volumePageKeys: false));
+    await settle(tester);
+    await tester.sendKeyEvent(LogicalKeyboardKey.audioVolumeDown);
+    await settle(tester);
+    expect(find.textContaining(RegExp(r'^Page 2 / ')), findsOneWidget);
+  });
+
+  testWidgets('paged: a covering route turns volume page keys off',
+      (tester) async {
+    final calls = mockKeyChannel(tester);
+    await settings.update(
+        const ReadingPrefs(paginated: true, volumePageKeys: true));
+    await openArticle(tester, longId);
+    await settle(tester);
+    expect(calls.last.method, 'setEnabled');
+    expect(calls.last.arguments, isTrue);
+
+    final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+    navigator.push(MaterialPageRoute<void>(
+        builder: (_) => const Scaffold(body: Text('Cover'))));
+    await settle(tester);
+    expect(calls.last.method, 'setEnabled');
+    expect(calls.last.arguments, isFalse);
+
+    await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+      'einkreader/keys',
+      const StandardMethodCodec()
+          .encodeMethodCall(const MethodCall('page', 'next')),
+      (_) {},
+    );
+    await settle(tester);
+
+    navigator.pop();
+    await settle(tester);
+    expect(find.textContaining(RegExp(r'^Page 1 / ')), findsOneWidget);
+    expect(calls.last.arguments, isTrue,
+        reason: 'volume keys return to the article');
+  });
+
+  testWidgets('paged: a native page event is ignored when the setting is off',
+      (tester) async {
+    await settings.update(const ReadingPrefs(paginated: true));
+    await openArticle(tester, longId);
+    await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+      'einkreader/keys',
+      const StandardMethodCodec()
+          .encodeMethodCall(const MethodCall('page', 'next')),
+      (_) {},
+    );
+    await settle(tester);
+    expect(find.textContaining(RegExp(r'^Page 1 / ')), findsOneWidget);
+  });
+
+  testWidgets('paged: holding a volume key turns one page', (tester) async {
+    await settings.update(
+        const ReadingPrefs(paginated: true, volumePageKeys: true));
+    await openArticle(tester, longId);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.audioVolumeDown);
+    await tester.sendKeyRepeatEvent(LogicalKeyboardKey.audioVolumeDown);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.audioVolumeDown);
+    await settle(tester);
+    expect(find.textContaining(RegExp(r'^Page 2 / ')), findsOneWidget);
+  });
+
+  testWidgets('scroll mode: volume keys do not turn pages', (tester) async {
+    final calls = mockKeyChannel(tester);
+    await settings.update(const ReadingPrefs(volumePageKeys: true));
+    await openArticle(tester, longId);
+    await tester.sendKeyEvent(LogicalKeyboardKey.audioVolumeDown);
+    await settle(tester);
+    expect(find.textContaining(RegExp(r'^Page ')), findsNothing);
+    expect(calls.any((c) => c.method == 'setEnabled' && c.arguments == true),
+        isFalse, reason: 'native interception stays off in scroll mode');
+  });
 
   testWidgets('the article uses the chosen font and margins', (tester) async {
     await settings.update(

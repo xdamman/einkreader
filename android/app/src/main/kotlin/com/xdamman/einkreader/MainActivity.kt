@@ -1,6 +1,7 @@
 package com.xdamman.einkreader
 
 import android.content.Intent
+import android.view.KeyEvent
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -10,6 +11,11 @@ class MainActivity : FlutterActivity() {
     // start is pulled by Dart via getInitialSharedText; a share into the
     // already-running app (onNewIntent, launchMode=singleTop) is pushed.
     private var channel: MethodChannel? = null
+
+    // While a paged article asks for them, volume up/down turn pages instead
+    // of changing the volume.
+    private var pageKeysEnabled = false
+    private var keyChannel: MethodChannel? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -27,6 +33,37 @@ class MainActivity : FlutterActivity() {
                 }
             }
         }
+        keyChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger, "einkreader/keys"
+        ).apply {
+            setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "setEnabled" -> {
+                        pageKeysEnabled = call.arguments as? Boolean ?: false
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        }
+    }
+
+    // Volume keys do not reliably reach Flutter on Android (flutter#71144).
+    // While a paged article asks for them, consume them here and hand them to
+    // Dart; otherwise let the system control the volume as usual.
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val volume = event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN ||
+            event.keyCode == KeyEvent.KEYCODE_VOLUME_UP
+        if (pageKeysEnabled && volume) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                keyChannel?.invokeMethod(
+                    "page",
+                    if (event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) "next" else "prev"
+                )
+            }
+            return true
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     override fun onNewIntent(intent: Intent) {
