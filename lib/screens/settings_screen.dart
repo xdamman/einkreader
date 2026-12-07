@@ -16,6 +16,7 @@ import '../services/app_log.dart';
 import '../services/archive_store.dart';
 import '../services/backup_service.dart';
 import '../services/build_config.dart';
+import '../services/opml_service.dart';
 import '../services/sync_service.dart';
 import '../services/update_service.dart';
 import '../services/errors.dart';
@@ -41,7 +42,8 @@ enum SettingsSection {
       Icons.person_outline),
   relays('Nostr relays', 'Where shares are published', Icons.dns_outlined),
   storage('Storage', 'Where your library lives', Icons.folder_open),
-  backup('Backup', 'Save and restore everything', Icons.backup_outlined),
+  backup('Import & Export', 'Back up, restore and move subscriptions',
+      Icons.import_export),
   developer('Developer', 'Debug tools and updates', Icons.code),
   advanced('Advanced', 'Relays, storage, developer', Icons.tune),
   about('About & contact', 'Email us, website, privacy, changelog',
@@ -80,12 +82,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
   int? _downloadPct;
 
   final _backupService = BackupService();
+  final _opmlService = OpmlService();
 
   /// Separate flags so backing up only relabels its own button; both buttons
   /// are still disabled while either operation runs.
   bool _backingUp = false;
   bool _restoring = false;
   bool get _backupBusy => _backingUp || _restoring;
+
+  /// OPML is small and local, so it has its own busy state away from backups.
+  bool _exportingOpml = false;
+  bool _importingOpml = false;
+  bool get _opmlBusy => _exportingOpml || _importingOpml;
 
   /// 0..1 while backing up or restoring (zipping runs in the background).
   double? _backupProgress;
@@ -171,6 +179,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _backup() async {
+    if (_opmlBusy) return;
     setState(() {
       _backingUp = true;
       _backupProgress = 0;
@@ -202,6 +211,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _restore() async {
+    if (_opmlBusy) return;
     final picked = await FilePicker.platform.pickFiles(
       type: FileType.custom,
       allowedExtensions: ['zip'],
@@ -249,6 +259,64 @@ class _SettingsScreenState extends State<SettingsScreen> {
           _backupProgress = null;
         });
       }
+    }
+  }
+
+  Future<void> _exportOpml() async {
+    setState(() => _exportingOpml = true);
+    try {
+      final file = await _opmlService.createExport();
+      if (!mounted) return;
+      if (file == null) {
+        _toast('No RSS feeds to export.');
+        return;
+      }
+      await Share.shareXFiles([XFile(file.path)],
+          subject: 'einkreader subscriptions',
+          text: 'einkreader RSS subscriptions');
+    } catch (e) {
+      if (mounted) _toast(friendlyError(e, doing: 'exporting subscriptions'));
+    } finally {
+      if (mounted) setState(() => _exportingOpml = false);
+    }
+  }
+
+  Future<void> _importOpml() async {
+    // Stay busy while the system picker is open too, so a backup or restore
+    // cannot run underneath a pending import.
+    setState(() => _importingOpml = true);
+    try {
+      // Android's MimeTypeMap has no entry for .opml, so a custom filter
+      // greys those files out (they look like "BIN"). Show everything and
+      // check the extension here instead.
+      final picked = await FilePicker.platform.pickFiles(type: FileType.any);
+      if (!mounted) return;
+      final path = picked?.files.single.path;
+      if (path == null) return;
+      final lowerPath = path.toLowerCase();
+      if (!lowerPath.endsWith('.opml') && !lowerPath.endsWith('.xml')) {
+        _toast('Choose an .opml or .xml file.');
+        return;
+      }
+      final xml = await File(path).readAsString();
+      final result = await _opmlService.importXml(xml);
+      if (!mounted) return;
+      if (result.added.isEmpty && result.skipped == 0) {
+        _toast('No RSS feeds found in that file.');
+      } else {
+        final n = result.added.length;
+        _toast('Added $n feed${n == 1 ? '' : 's'}, '
+            'skipped ${result.skipped} already subscribed.');
+      }
+      unawaited(SyncService.instance.syncSources(result.added));
+    } on FormatException {
+      if (mounted) {
+        _toast("That file doesn't look like an OPML subscription list.");
+      }
+    } catch (e) {
+      if (mounted) _toast(friendlyError(e, doing: 'importing subscriptions'));
+    } finally {
+      if (mounted) setState(() => _importingOpml = false);
     }
   }
 
@@ -731,13 +799,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
         OutlinedButton.icon(
           icon: const Icon(Icons.backup_outlined),
           label: Text(_backingUp ? 'Backing up…' : 'Back up now'),
-          onPressed: _backupBusy ? null : _backup,
+          onPressed: _backupBusy || _opmlBusy ? null : _backup,
         ),
         const SizedBox(height: 8),
         OutlinedButton.icon(
           icon: const Icon(Icons.restore),
           label: Text(_restoring ? 'Restoring…' : 'Restore from backup'),
-          onPressed: _backupBusy ? null : _restore,
+          onPressed: _backupBusy || _opmlBusy ? null : _restore,
         ),
         if (_backupProgress != null) ...[
           const SizedBox(height: 16),
@@ -756,6 +824,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
             style: const TextStyle(fontSize: 14),
           ),
         ],
+        const SizedBox(height: 24),
+        const Divider(),
+        const SizedBox(height: 12),
+        const Text('Subscriptions (OPML)',
+            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+        const SizedBox(height: 6),
+        const Text(
+            "Move your RSS feeds to and from other reader apps. Folders are "
+            "kept; X and Nostr sources aren't included.",
+            style: TextStyle(fontSize: 14)),
+        const SizedBox(height: 12),
+        OutlinedButton.icon(
+          icon: const Icon(Icons.upload_file),
+          label: Text(_exportingOpml ? 'Exporting…' : 'Export subscriptions'),
+          onPressed: _backupBusy || _opmlBusy ? null : _exportOpml,
+        ),
+        const SizedBox(height: 8),
+        OutlinedButton.icon(
+          icon: const Icon(Icons.file_open),
+          label: Text(_importingOpml ? 'Importing…' : 'Import subscriptions'),
+          onPressed: _backupBusy || _opmlBusy ? null : _importOpml,
+        ),
       ];
 
   List<Widget> _developerSection() => [
