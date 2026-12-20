@@ -121,7 +121,8 @@ String _withAttachedImages(
 ///
 /// Rich inline formatting (bold/italic) and inline image/embed positions are
 /// not exposed by the v2 `article` field — only `plain_text` plus entity lists
-/// — so embeds are appended rather than interleaved. See the `tweet_md` CLI to
+/// — so embeds are appended rather than interleaved. The app prefers the full
+/// layout (x_article_layout.dart) and falls back to this. See the `tweet_md` CLI to
 /// inspect the raw payload.
 String articleToMarkdown(
   Map<String, dynamic> article, {
@@ -147,6 +148,12 @@ String articleToMarkdown(
     final id = embed['id'] as String?;
     final markdown = id == null ? null : embeddedPosts[id];
     if (markdown != null) out.add('---\n\n$markdown');
+  }
+
+  // Where the pictures belong isn't known: better at the end than missing.
+  for (final key in (article['media_entities'] as List?) ?? const []) {
+    final url = key == coverKey ? null : mediaUrls[key];
+    if (url != null) out.add('![]($url)');
   }
   return out.join('\n\n');
 }

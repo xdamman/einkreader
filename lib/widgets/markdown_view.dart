@@ -586,9 +586,10 @@ class _MarkdownViewState extends State<MarkdownView> {
   // link (tweets and pasted notes carry them unadorned). A URL inside
   // [text](url) or `code` is consumed by an earlier alternative first; the
   // last character class keeps trailing sentence punctuation out of the link.
+  // An escaped mark (`\_`, `\*`) is a character, not the start of a style.
   static final _inlinePattern = RegExp(
-      r'\*\*(.+?)\*\*|__(.+?)__|\*([^*\s][^*]*?)\*|_([^_\s][^_]*?)_|'
-      r'`([^`]+)`|\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)|'
+      r'\*\*(.+?)\*\*|__(.+?)__|(?<!\\)\*([^*\s][^*]*?)(?<!\\)\*|'
+      r'(?<!\\)_([^_\s][^_]*?)(?<!\\)_|(?<!\\)`([^`]+)`|\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)|'
       r'!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)|'
       r'\\\[([^\]]*?)\\\]\(([^)\s]+)(?:\s+"[^"]*")?\)|'
       '''(https?://[^\\s<>()\\[\\]]+[^\\s<>()\\[\\].,;:!?'"])''');

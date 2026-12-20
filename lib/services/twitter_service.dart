@@ -10,6 +10,7 @@ import 'package:http/http.dart' as http;
 import 'app_log.dart';
 import 'tweet_card.dart';
 import 'twitter_markdown.dart';
+import 'x_article_layout.dart';
 
 /// A tweet reduced to what the reader needs.
 class TweetItem {
@@ -26,6 +27,10 @@ class TweetItem {
   /// [text] already holds the full body, so it is the article itself.
   final bool isLongForm;
 
+  /// True when the post is a native X Article, whose API text lacks the
+  /// pictures, code blocks and links.
+  final bool isArticle;
+
   /// Status id of another X post this tweet links to, when present. Used to
   /// inline a referenced native article below the tweet.
   final String? linkedTweetId;
@@ -41,25 +46,31 @@ class TweetItem {
     this.createdAt,
     this.articleUrl,
     this.isLongForm = false,
+    this.isArticle = false,
     this.linkedTweetId,
     this.authorId,
   });
 
   String get tweetUrl => 'https://x.com/${authorUsername ?? 'i'}/status/$id';
 
-  /// Returns a copy whose [text] is this tweet followed by a horizontal rule
-  /// and the full body of a native article it links to.
-  TweetItem withArticle(String articleText) => TweetItem(
+  /// Returns a copy with [text] as its body.
+  TweetItem withText(String text) => TweetItem(
         id: id,
-        text: '$text\n\n---\n\n$articleText',
+        text: text,
         authorName: authorName,
         authorUsername: authorUsername,
         createdAt: createdAt,
         articleUrl: articleUrl,
         isLongForm: isLongForm,
+        isArticle: isArticle,
         linkedTweetId: linkedTweetId,
         authorId: authorId,
       );
+
+  /// Returns a copy whose [text] is this tweet followed by a horizontal rule
+  /// and the full body of a native article it links to.
+  TweetItem withArticle(String articleText) =>
+      withText('$text\n\n---\n\n$articleText');
 
   /// Returns a copy carrying a whole self-thread as [text]. Marked long-form:
   /// a substantial thread IS the article — keep it rather than downloading a
@@ -227,7 +238,8 @@ class TwitterService {
         '($pages page${pages == 1 ? '' : 's'} read'
         '${reachedKnown ? ', stopped at the first known one' : ''})'));
     // Inline any referenced native article below the tweet that links to it.
-    return Future.wait(items.map(_withLinkedArticle));
+    return Future.wait(items
+        .map((item) async => _withLinkedArticle(await _withLayout(item))));
   }
 
   static const _bookmarkPageSize = 10;
@@ -238,7 +250,8 @@ class TwitterService {
     // full body (plain_text) of native X Articles.
     'tweet.fields':
         'created_at,entities,author_id,note_tweet,referenced_tweets,article',
-    'expansions': 'author_id,referenced_tweets.id,attachments.media_keys',
+    'expansions': 'author_id,referenced_tweets.id,attachments.media_keys,'
+        'article.cover_media,article.media_entities',
     'user.fields': 'name,username',
     'media.fields': 'url,preview_image_url,type',
   };
@@ -280,6 +293,10 @@ class TwitterService {
           .timeout(const Duration(seconds: 20));
       if (response.statusCode == 200 && response.body.isNotEmpty) {
         final json = jsonDecode(response.body) as Map<String, dynamic>;
+        if (json['article'] != null) {
+          final article = await _articleLayout(id);
+          if (article != null) return article;
+        }
         if (json['text'] != null) return _syndicationMarkdown(json);
       }
       await _log((log) => log.warn(
@@ -358,8 +375,42 @@ class TwitterService {
 
   Future<TweetItem> _fetchTweet(String id) async {
     final json = await _get('/tweets/$id', query: _tweetQuery);
-    return _parseTweet(
-        json['data'] as Map<String, dynamic>, _usersFrom(json), _mediaFrom(json));
+    return _withLayout(_parseTweet(json['data'] as Map<String, dynamic>,
+        _usersFrom(json), _mediaFrom(json)));
+  }
+
+  /// An X Article with its pictures, code blocks, headings and links where
+  /// the author put them. [item] is returned as is when it isn't an article
+  /// or its layout can't be had: the API's bare text still reads.
+  Future<TweetItem> _withLayout(TweetItem item) async {
+    if (!item.isArticle) return item;
+    final markdown = await _articleLayout(item.id);
+    return markdown == null ? item : item.withText(markdown);
+  }
+
+  /// The X Article posted as [id], as Markdown, or null. X's API leaves the
+  /// layout out, so it comes from FxTwitter's public API, which is sent
+  /// nothing but the post's id, and only for articles.
+  Future<String?> _articleLayout(String id) async {
+    try {
+      final response = await _client
+          .get(Uri.https('api.fxtwitter.com', '/i/status/$id'))
+          .timeout(const Duration(seconds: 20));
+      if (response.statusCode != 200) {
+        throw Exception('HTTP ${response.statusCode}');
+      }
+      final json =
+          jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+      final tweet = json['tweet'] as Map<String, dynamic>?;
+      final article = tweet?['article'] as Map<String, dynamic>?;
+      if (article == null) throw Exception('no article in the response');
+      return articleLayoutMarkdown(article,
+          postUrl: 'https://x.com/i/status/$id');
+    } catch (e) {
+      await _log((log) => log.warn(
+          'Twitter: layout of article $id unavailable, using its text: $e'));
+      return null;
+    }
   }
 
   /// If [item] links to another X post that is a native article, fetches it and
@@ -414,6 +465,7 @@ class TwitterService {
       createdAt: DateTime.tryParse(tweet['created_at'] as String? ?? ''),
       articleUrl: firstExternalUrl(body),
       isLongForm: isLongFormTweet(tweet),
+      isArticle: noteOf(tweet) == null && articleOf(tweet) != null,
       linkedTweetId: linkedTweetId(tweet, body),
       authorId: tweet['author_id'] as String?,
     );
