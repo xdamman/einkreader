@@ -1,6 +1,6 @@
 // Feedback threads: who reacted (long press on a reaction), @mentions
 // while replying, mention chips, images side by side and the image viewer,
-// images added to new feedback, and replying offline. Run:
+// images added to new feedback, replying offline, and marking spam. Run:
 //
 //   flutter test test/screenshots/feedback_shot_test.dart \
 //     --update-goldens --dart-define=screenshots=true
@@ -498,6 +498,51 @@ void main() {
     expect(find.text('1 new'), findsNothing);
     await expectLater(find.byType(MaterialApp),
         matchesGoldenFile('goldens/feedback_14_new_cleared.png'));
+  }, skip: !_enabled);
+
+  testWidgets('marking spam', (tester) async {
+    // On the e-ink screen, as Xavier (a maintainer) sees it.
+    tester.view.physicalSize = const Size(600, 800) * 2.0;
+    tester.view.devicePixelRatio = 2.0;
+    addTearDown(tester.view.reset);
+    final me = (await tester.runAsync(() => service.myPubkey))!;
+    final wasMaintainer = !FeedbackService.maintainers.add(me);
+    addTearDown(() {
+      if (!wasMaintainer) FeedbackService.maintainers.remove(me);
+    });
+    const spammer =
+        '5555555555555555555555555555555555555555555555555555555555555555';
+    NostrProfileCache.debugPut(
+        const NostrProfile(pubkey: spammer, name: 'wSATS', about: ''));
+    relay.events.add({
+      'id': '5' * 64,
+      'pubkey': spammer,
+      'created_at': now - 20 * 60,
+      'kind': 1,
+      'tags': [
+        ['p', FeedbackService.officialHex],
+        ['t', 'feedback'],
+      ],
+      'content': "🧩 Season 2 has begun. You're on wSATS Airdrop. "
+          'Claim your reward.',
+    });
+    await tester.pumpWidget(MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: _withEmoji(buildEinkTheme()),
+        home: FeedbackScreen(service: service)));
+    await settle(tester);
+    await tester.tap(find.byTooltip('More').first);
+    await tester.pumpAndSettle();
+    await expectLater(find.byType(MaterialApp),
+        matchesGoldenFile('goldens/feedback_spam_1_menu.png'));
+    await tester.tap(find.text('Mark as spam'));
+    await tester.pumpAndSettle();
+    await expectLater(find.byType(MaterialApp),
+        matchesGoldenFile('goldens/feedback_spam_2_confirm.png'));
+    await tester.tap(find.widgetWithText(TextButton, 'Mark as spam'));
+    await settle(tester);
+    await expectLater(find.byType(MaterialApp),
+        matchesGoldenFile('goldens/feedback_spam_3_gone.png'));
   }, skip: !_enabled);
 }
 

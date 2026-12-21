@@ -122,6 +122,10 @@ class _FeedbackScreenState extends State<FeedbackScreen> {
     }
   }
 
+  /// A maintainer's spam report hides everything its author wrote.
+  bool _byMaintainerHidden(FeedbackNote n, FeedbackNote spam) =>
+      FeedbackService.maintainers.contains(_me) && n.pubkey == spam.pubkey;
+
   Future<void> _newFeedback() async {
     final posting = await openNewFeedback(context, service: _service);
     if (posting == null || !mounted) return;
@@ -257,6 +261,11 @@ class _FeedbackScreenState extends State<FeedbackScreen> {
                   onTap: note.sending ? null : () => _openThread(note),
                   onReply: () => _openThread(note),
                   onChanged: () => setState(() {}),
+                  onSpam: () => setState(() => _notes = [
+                        for (final n in _notes ?? const <FeedbackNote>[])
+                          if (n.id != note.id && !_byMaintainerHidden(n, note))
+                            n
+                      ]),
                 ),
                 const Divider(height: 1),
               ],
@@ -498,6 +507,26 @@ class _FeedbackThreadScreenState extends State<FeedbackThreadScreen> {
                         });
                       },
                       onChanged: () => setState(() {}),
+                      onSpam: () {
+                        // The whole thread was spam: back to the list.
+                        if (note.id == widget.root.id) {
+                          Navigator.of(context).pop();
+                          return;
+                        }
+                        final maintainer =
+                            FeedbackService.maintainers.contains(_me);
+                        setState(() {
+                          _notes = [
+                            for (final n in _notes)
+                              if (n.id != note.id &&
+                                  !(maintainer && n.pubkey == note.pubkey))
+                                n
+                          ];
+                          if (!_notes.any((n) => n.id == _replyTo.id)) {
+                            _replyTo = widget.root;
+                          }
+                        });
+                      },
                     ),
                   ),
                   const Divider(height: 1),
@@ -634,6 +663,10 @@ class FeedbackNoteTile extends StatelessWidget {
   final VoidCallback onReply;
   final VoidCallback onChanged;
 
+  /// The note was marked as spam: take it off the screen. Without it,
+  /// the note has no "Mark as spam".
+  final VoidCallback? onSpam;
+
   const FeedbackNoteTile({
     super.key,
     required this.note,
@@ -648,7 +681,54 @@ class FeedbackNoteTile extends StatelessWidget {
     this.compact = false,
     this.replyingTo,
     this.onTap,
+    this.onSpam,
   });
+
+  /// Anyone else's note can be marked as spam (never a maintainer's).
+  bool get _canMarkSpam =>
+      onSpam != null &&
+      !note.sending &&
+      note.pubkey != me &&
+      !FeedbackService.maintainers.contains(note.pubkey);
+
+  /// Asks first, then reports the note as spam and takes it off the
+  /// screen. A maintainer's report hides it for every reader.
+  Future<void> _markSpam(BuildContext context) async {
+    final maintainer = FeedbackService.maintainers.contains(me);
+    final sure = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        shape: const RoundedRectangleBorder(side: BorderSide(width: 1.5)),
+        title: const Text('Mark as spam?'),
+        content: Text(maintainer
+            ? 'It disappears from the feedback for every reader, with '
+                'everything else ${nostrDisplayName(note.pubkey)} wrote.'
+            : 'It disappears from your feedback list. The einkreader team '
+                'sees your report and can remove it for everyone.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Cancel')),
+          TextButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('Mark as spam')),
+        ],
+      ),
+    );
+    if (sure != true || !context.mounted) return;
+    if (!await ensureCanPost(context, service)) return;
+    if (!context.mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final queued = await service.markSpam(note);
+      onSpam!();
+      messenger.showNotice(queued
+          ? 'Marked as spam — the report goes out on the next sync'
+          : 'Marked as spam');
+    } catch (e) {
+      messenger.showNotice(friendlyError(e, doing: 'marking it as spam'));
+    }
+  }
 
   Future<void> _react(BuildContext context, String emoji) async {
     final mine = me != null && (note.reactions[emoji]?.contains(me) ?? false);
@@ -944,6 +1024,24 @@ class FeedbackNoteTile extends StatelessWidget {
                                     color: Colors.white,
                                     fontSize: 13,
                                     fontWeight: FontWeight.w600)),
+                          ),
+                        if (_canMarkSpam)
+                          PopupMenuButton<String>(
+                            tooltip: 'More',
+                            icon: const Icon(Icons.more_horiz, size: 20),
+                            shape: const RoundedRectangleBorder(
+                                side: BorderSide(width: 1.5)),
+                            onSelected: (_) => _markSpam(context),
+                            itemBuilder: (_) => const [
+                              PopupMenuItem<String>(
+                                value: 'spam',
+                                child: Row(children: [
+                                  Icon(Icons.report_outlined, size: 20),
+                                  SizedBox(width: 10),
+                                  Text('Mark as spam'),
+                                ]),
+                              ),
+                            ],
                           ),
                       ],
                     ),

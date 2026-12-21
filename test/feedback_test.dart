@@ -188,6 +188,115 @@ void main() {
     expect(thread[1].reactions['👍'], {me});
   });
 
+  group('spam', () {
+    const spammer =
+        '9999999999999999999999999999999999999999999999999999999999999999';
+    const stranger =
+        '8888888888888888888888888888888888888888888888888888888888888888';
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    Map<String, dynamic> note(String id, String pubkey, String text,
+            {String? root}) =>
+        {
+          'id': id,
+          'pubkey': pubkey,
+          'created_at': now - 60,
+          'kind': 1,
+          'tags': [
+            ['p', FeedbackService.officialHex],
+            if (root != null) ['e', root, '', 'root'],
+          ],
+          'content': text,
+        };
+    Map<String, dynamic> report(String id, String by, String noteId,
+            String author) =>
+        {
+          'id': id,
+          'pubkey': by,
+          'created_at': now,
+          'kind': FeedbackService.reportKind,
+          'tags': [
+            ['e', noteId, 'spam'],
+            ['p', author, 'spam'],
+          ],
+          'content': '',
+        };
+
+    test('marking a note as spam reports it and hides it from the reader',
+        () async {
+      await ProfileService.instance.createIdentity();
+      relay.events.addAll([
+        note('s1', spammer, 'Claim your airdrop reward!'),
+        note('ok', stranger, 'Dark mode please'),
+        note('r1', spammer, 'Another airdrop', root: 'ok'),
+      ]);
+      final before = await service.feedback();
+      expect(before.notes.map((n) => n.id), containsAll(['s1', 'ok']));
+
+      final spam = before.notes.firstWhere((n) => n.id == 's1');
+      expect(await service.markSpam(spam), isFalse);
+      final sent = relay.events.last;
+      expect(sent['kind'], 1984);
+      expect(sent['tags'], anyElement(equals(['e', 's1', 'spam'])));
+      expect(sent['tags'], anyElement(equals(['p', spammer, 'spam'])));
+
+      final after = await service.feedback();
+      expect(after.notes.map((n) => n.id), ['ok']);
+      // A reader's report hides that note only, not its author's others.
+      expect(after.replyCounts['ok'], 1);
+    });
+
+    test("a maintainer's report hides the note and its author for everyone; "
+        "a stranger's doesn't", () async {
+      await ProfileService.instance.createIdentity();
+      final maintainer = FeedbackService.maintainers.last;
+      relay.events.addAll([
+        note('s1', spammer, 'Claim your airdrop reward!'),
+        note('s2', spammer, 'Season 2 has begun'),
+        note('ok', stranger, 'Dark mode please'),
+        note('r1', spammer, 'Another airdrop', root: 'ok'),
+        report('rep-stranger', stranger, 's2', spammer),
+        // Nobody can hide a maintainer.
+        report('rep-agent', stranger, 'ok', maintainer),
+      ]);
+      var list = await service.feedback();
+      expect(list.notes.map((n) => n.id).toSet(), {'s1', 's2', 'ok'});
+
+      relay.events.add(report('rep-xavier', maintainer, 's1', spammer));
+      list = await service.feedback();
+      expect(list.notes.map((n) => n.id), ['ok']);
+      expect(list.replyCounts['ok'], isNull,
+          reason: "the spammer's reply is hidden too");
+      expect((await service.thread('ok')).map((n) => n.id), ['ok']);
+    });
+
+    testWidgets('"Mark as spam" from the ⋯ menu takes the note off the list',
+        (tester) async {
+      await tester.runAsync(() => ProfileService.instance.createIdentity());
+      relay.events.addAll([
+        note('s1', spammer, 'Claim your airdrop reward!'),
+        note('ok', stranger, 'Dark mode please'),
+      ]);
+      await tester.pumpWidget(MaterialApp(
+          theme: buildEinkTheme(), home: FeedbackScreen(service: service)));
+      await settle(tester);
+      expect(find.textContaining('airdrop', findRichText: true),
+          findsOneWidget);
+
+      await tester.tap(find.byTooltip('More').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Mark as spam'));
+      await tester.pumpAndSettle();
+      expect(find.text('Mark as spam?'), findsOneWidget);
+      await tester.tap(find.widgetWithText(TextButton, 'Mark as spam'));
+      await settle(tester);
+
+      expect(find.textContaining('airdrop', findRichText: true), findsNothing);
+      expect(find.textContaining('Dark mode', findRichText: true),
+          findsOneWidget);
+      expect(relay.events.last['kind'], FeedbackService.reportKind);
+    });
+  });
+
   test('quick emojis: defaults first, then the reader\'s most used',
       () async {
     expect(await FeedbackService.quickEmojis(), FeedbackService.defaultEmojis);

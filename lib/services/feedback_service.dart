@@ -248,6 +248,16 @@ enum FeedbackKind {
       ];
 }
 
+/// Notes marked as spam, and authors whose every note is hidden.
+class SpamFilter {
+  final Set<String> notes;
+  final Set<String> authors;
+  const SpamFilter({this.notes = const {}, this.authors = const {}});
+
+  bool hides(FeedbackNote note) =>
+      notes.contains(note.id) || authors.contains(note.pubkey);
+}
+
 /// A feedback being posted: the local [draft] to show right away, and
 /// [sent], the signed note once it's out (`queued` when it waits in the
 /// outbox).
@@ -304,8 +314,10 @@ class FeedbackService {
   Future<({List<FeedbackNote> notes, Map<String, int> replyCounts})>
       cachedFeedback() async {
     await _loadAddressed();
+    final spam = await _spam();
     final notes = (await _db.nostrEvents([1]))
         .map(FeedbackNote.fromEvent)
+        .where((n) => !spam.hides(n))
         .toList();
     final roots = notes
         .where((n) =>
@@ -344,13 +356,23 @@ class FeedbackService {
     final fullAt = prefs.getInt(_kFullSyncAt);
     final full = fullAt == null || startedAt - fullAt > 86400;
     final since = syncedAt == null || full ? null : syncedAt - 86400;
-    final fresh = await _nostr.query({
-      'kinds': [1],
-      '#p': [officialHex],
-      'limit': 200,
-      if (since != null) 'since': since,
-    });
-    await _db.saveNostrEvents(fresh);
+    final me = await myPubkey;
+    final results = await Future.wait([
+      _nostr.query({
+        'kinds': [1],
+        '#p': [officialHex],
+        'limit': 200,
+        if (since != null) 'since': since,
+      }),
+      // Spam reports that count: the maintainers' and the reader's own.
+      _nostr.query({
+        'kinds': [reportKind],
+        'authors': [...maintainers, if (me != null) me],
+        if (since != null) 'since': since,
+      }),
+    ]);
+    final fresh = results[0];
+    await _db.saveNostrEvents([...fresh, ...results[1]]);
     _addressed.addAll(_idsAddressedToUs(fresh));
     // An empty answer on a first sync is more likely unreachable relays
     // than no feedback at all: don't mark it synced, so the next refresh
@@ -403,9 +425,11 @@ class FeedbackService {
 
   /// A feedback thread from the cache only (root first, then replies).
   Future<List<FeedbackNote>> cachedThread(String rootId) async {
+    final spam = await _spam();
     final byId = <String, FeedbackNote>{};
     for (final event in await _db.nostrEvents([1])) {
       final note = FeedbackNote.fromEvent(event);
+      if (spam.hides(note)) continue;
       if (note.id == rootId || note.rootId == rootId) byId[note.id] = note;
     }
     final notes = byId.values.toList()
@@ -523,7 +547,11 @@ class FeedbackService {
     }
     final seen = _threadSeen(prefs);
 
-    final events = await _db.nostrEvents([1]);
+    final spam = await _spam();
+    final events = [
+      for (final e in await _db.nostrEvents([1]))
+        if (!spam.hides(FeedbackNote.fromEvent(e))) e
+    ];
     final notes = {
       for (final e in events) e['id'] as String: FeedbackNote.fromEvent(e)
     };
@@ -811,6 +839,48 @@ class FeedbackService {
     await _remember(event);
     await _rememberEmoji(emoji);
     return _sendOrQueue(event, description: 'Reaction $emoji');
+  }
+
+  // --------------------------------------------------------------- spam
+
+  /// NIP-56 report.
+  static const reportKind = 1984;
+
+  /// Marks [note] as spam with a public NIP-56 report (type "spam"). It
+  /// leaves the reader's list at once; a maintainer's report takes it,
+  /// and everything else its author wrote, off every reader's list.
+  /// Offline first: returns true when the report waits in the outbox.
+  Future<bool> markSpam(FeedbackNote note) async {
+    final event =
+        await _profile.signEvent(kind: reportKind, content: '', tags: [
+      ['e', note.id, 'spam'],
+      ['p', note.pubkey, 'spam'],
+    ]);
+    await _db.saveNostrEvents([event]);
+    return _sendOrQueue(event, description: 'Spam report');
+  }
+
+  /// What the stored spam reports hide. Only the maintainers' reports and
+  /// the reader's own count: anyone could report anything.
+  Future<SpamFilter> _spam() async {
+    final me = await myPubkey;
+    final notes = <String>{};
+    final authors = <String>{};
+    for (final event in await _db.nostrEvents([reportKind])) {
+      final by = event['pubkey'] as String?;
+      final maintainer = maintainers.contains(by);
+      if (!maintainer && (me == null || by != me)) continue;
+      for (final tag in (event['tags'] as List? ?? const [])) {
+        final t = (tag as List).map((e) => '$e').toList();
+        if (t.length < 3 || t[2] != 'spam') continue;
+        if (t[0] == 'e') notes.add(t[1]);
+        // Never hide a maintainer, whoever reported them.
+        if (t[0] == 'p' && maintainer && !maintainers.contains(t[1])) {
+          authors.add(t[1]);
+        }
+      }
+    }
+    return SpamFilter(notes: notes, authors: authors);
   }
 
   Future<({FeedbackNote note, bool queued})> _publish(
