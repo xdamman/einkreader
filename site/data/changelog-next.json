@@ -1,5 +1,22 @@
 [
   {
+    "version": "0.6.41",
+    "date": "2026-12-21",
+    "title": "X Articles show their pictures and code",
+    "changes": [
+      "Articles written on X now show their pictures and code blocks where the author put them, along with captions, headings and links.",
+      "Videos in an X article show a still picture and a link to watch them on X.",
+      "To get the layout, the app asks FxTwitter, a free public service, sending only the post's id and only for X articles. If it's unavailable, you get the article's text as before.",
+      "Use Reload on X articles you've already saved to get the new layout."
+    ],
+    "feedback": [
+      {
+        "id": "8c0f9367c5801c1933970db984c548430367b9d58d2598715dda380fa2d4b675",
+        "title": "Images and code blocks don't render"
+      }
+    ]
+  },
+  {
     "version": "0.6.40",
     "date": "2026-11-05",
     "title": "Pictures embedded in the page",
