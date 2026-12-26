@@ -1,5 +1,21 @@
 [
   {
+    "version": "0.6.42",
+    "date": "2026-12-26",
+    "title": "Mark a feedback note as spam",
+    "changes": [
+      "In Feedback, every note from someone else now has a ⋯ button with \"Mark as spam\".",
+      "When you mark a note as spam, it disappears from your own list.",
+      "When einkreader's maintainer marks a note, it disappears for everyone, along with everything else that account wrote. Reports from other people can't hide anything for others, and the maintainer's notes can't be hidden."
+    ],
+    "feedback": [
+      {
+        "id": "2f35536e02d08084b2d1c987344e09c33be60af000224d4830f733a4cf5af10c",
+        "title": "An easy way to mark a message as spam"
+      }
+    ]
+  },
+  {
     "version": "0.6.41",
     "date": "2026-12-21",
     "title": "X Articles show their pictures and code",
